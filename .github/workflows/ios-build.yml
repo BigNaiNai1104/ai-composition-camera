@@ -27,6 +27,7 @@ jobs:
 
       - name: 编译模拟器版（验证代码+模拟演示模式）
         run: |
+          set -o pipefail
           xcodebuild build \
             -project AICompositionCamera.xcodeproj \
             -scheme AICompositionCamera \
@@ -34,10 +35,21 @@ jobs:
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build-sim \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build-sim.log
+
+      # 日志要登录 GitHub 才看得到，把关键报错行打成 annotation，
+      # 未登录也能在 Actions 页的 Annotations 面板直接看到是哪行错。
+      - name: 失败时把模拟器编译报错打到 Annotations
+        if: failure()
+        run: |
+          [ -f build-sim.log ] || exit 0
+          grep -E "error:|BUILD FAILED" build-sim.log | head -30 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
 
       - name: 编译真机版（未签名）
         run: |
+          set -o pipefail
           xcodebuild build \
             -project AICompositionCamera.xcodeproj \
             -scheme AICompositionCamera \
@@ -47,7 +59,15 @@ jobs:
             -derivedDataPath build-device \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build-device.log
+
+      - name: 失败时把真机编译报错打到 Annotations
+        if: failure()
+        run: |
+          [ -f build-device.log ] || exit 0
+          grep -E "error:|BUILD FAILED" build-device.log | head -30 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
 
       - name: 打包未签名 IPA（需自己签名才能装手机）
         run: |

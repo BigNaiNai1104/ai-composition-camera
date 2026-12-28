@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreGraphics
 import Foundation
 import Photos
@@ -484,7 +485,7 @@ final class CameraManager: NSObject, ObservableObject {
         let guidance = aligned ? "对齐了，可以拍" : parts.joined(separator: "，")
 
         var score = 100.0
-        score -= hypot(dx, dy) * 220
+        score -= Double(hypot(dx, dy)) * 220
         score -= horizonDegrees * 2
         if area < 0.03 { score -= 12 }
         if area > 0.65 { score -= 12 }
