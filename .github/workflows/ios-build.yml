@@ -1,0 +1,62 @@
+# 云端 Mac 编译验证：把这个文件夹推到 GitHub 仓库后，每次推送自动在
+# GitHub 的 macOS 机器上编译一遍（模拟器版 + 真机版未签名包）。
+# 编译过没过看仓库的 Actions 页，绿勾就是编过了，红叉点进去看报错发给助手修。
+# 注意：公开仓库的 macOS 机器免费，私有仓库有免费额度上限，超了要付费。
+name: iOS Build Check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 版本
+        run: xcodebuild -version
+
+      - name: 生成 Xcode 工程
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: 编译模拟器版（验证代码+模拟演示模式）
+        run: |
+          xcodebuild build \
+            -project AICompositionCamera.xcodeproj \
+            -scheme AICompositionCamera \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: 编译真机版（未签名）
+        run: |
+          xcodebuild build \
+            -project AICompositionCamera.xcodeproj \
+            -scheme AICompositionCamera \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: 打包未签名 IPA（需自己签名才能装手机）
+        run: |
+          mkdir -p Payload
+          cp -R build-device/Build/Products/Release-iphoneos/AICompositionCamera.app Payload/
+          zip -ry AICompositionCamera-unsigned.ipa Payload
+
+      - name: 上传编译产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: AICompositionCamera-unsigned-ipa
+          path: AICompositionCamera-unsigned.ipa
