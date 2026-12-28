@@ -140,9 +140,10 @@ final class CameraManager: NSObject, ObservableObject {
             session.addOutput(photoOutput)
         }
         photoOutput.maxPhotoQualityPrioritization = .quality
-        if #available(iOS 17.0, *) {
-            photoOutput.isAutoDeferredPhotoProcessingEnabled = true
-        }
+        // 不开 deferred photo delivery：当前拍照回调只处理 didFinishProcessingPhoto，
+        // 没有处理 deferred proxy，开了可能有照片走 proxy 回调而没被保存。
+        // （原代码写的 isAutoDeferredPhotoProcessingEnabled 不是 SDK 里的属性名，
+        // 正确名是 isAutoDeferredPhotoDeliveryEnabled，CI 编译因此报错。）
 
         // 视频帧输出：给 Vision 实时分析用
         if !session.outputs.contains(videoOutput), session.canAddOutput(videoOutput) {
