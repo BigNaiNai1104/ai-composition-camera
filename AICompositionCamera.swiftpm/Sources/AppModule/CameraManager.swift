@@ -18,6 +18,14 @@ struct CompositionResult: Equatable {
     var horizonDegrees: Double
 }
 
+struct CompositionPlan: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var targetCenter: CGPoint
+    var recommendScore: Int
+    var note: String
+}
+
 final class CameraManager: NSObject, ObservableObject {
     @Published var isAuthorized = false
     @Published var isRunning = false
@@ -32,6 +40,20 @@ final class CameraManager: NSObject, ObservableObject {
     /// 构图框、引导文案、评分走和真机相同的界面逻辑。
     @Published var isDemoMode = false
     @Published var sceneLabel = ""
+    @Published var plans: [CompositionPlan] = []
+    @Published var selectedPlanIndex = 0
+    @Published var isCloudAnalyzing = false
+    @Published var lastThumbnail: UIImage?
+    @Published var cloudProvider: String = UserDefaults.standard.string(forKey: "cloudProvider") ?? "qwen" {
+        didSet { UserDefaults.standard.set(cloudProvider, forKey: "cloudProvider") }
+    }
+    @Published var cloudModel: String = UserDefaults.standard.string(forKey: "cloudModel") ?? "" {
+        didSet { UserDefaults.standard.set(cloudModel, forKey: "cloudModel") }
+    }
+    var cloudAPIKey: String {
+        get { UserDefaults.standard.string(forKey: "cloudAPIKey") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "cloudAPIKey") }
+    }
     @Published var demoSubjectBox = CGRect(x: 0.33, y: 0.25, width: 0.34, height: 0.5)
 
     let session = AVCaptureSession()
@@ -53,6 +75,8 @@ final class CameraManager: NSObject, ObservableObject {
     private var trackFailCount = 0
     private var sceneVotes: [String] = []
     private var frameCount = 0
+    private var plansGeneratedForLock = false
+    private var pendingCloudScan = false
     private var demoTimer: Timer?
     private var demoTime: Double = 0
 
@@ -334,9 +358,12 @@ final class CameraManager: NSObject, ObservableObject {
         scanningFlag = isScanning
         if isScanning {
             trackRequest = nil; trackFailCount = 0
-            statusText = "正在找主体…"
+            plans = []; plansGeneratedForLock = false
+            pendingCloudScan = !cloudAPIKey.isEmpty && !isDemoMode
+            statusText = pendingCloudScan ? "正在分析构图…" : "正在找主体…"
         } else {
             composition = nil
+            plans = []; plansGeneratedForLock = false
             trackRequest = nil; trackFailCount = 0
             statusText = "点「AI 构图」开始引导"
         }
@@ -380,6 +407,7 @@ final class CameraManager: NSObject, ObservableObject {
                     guard let self else { return }
                     if success {
                         self.statusText = "已保存到相册"
+                        if let img = UIImage(data: data) { self.lastThumbnail = img }
                         self.savedFlash = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                             self.savedFlash = false
@@ -396,6 +424,11 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func analyze(pixelBuffer: CVPixelBuffer) {
         frameCount += 1
+        if pendingCloudScan {
+            pendingCloudScan = false
+            cloudScan(pixelBuffer: pixelBuffer)
+            return
+        }
         // 场景分类：每 4 帧一次，多帧投票去抖
         if frameCount % 4 == 0 { classifyScene(pixelBuffer: pixelBuffer) }
 
@@ -490,13 +523,121 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    func selectPlan(_ index: Int) {
+        guard plans.indices.contains(index) else { return }
+        selectedPlanIndex = index
+        if let current = composition {
+            publish(subject: current.subjectBox, kind: current.subjectKind, horizonDegrees: current.horizonDegrees)
+        }
+    }
+
     private func publish(subject: CGRect, kind: String, horizonDegrees: Double) {
-        let result = Self.makeResult(subject: subject, kind: kind, horizonDegrees: horizonDegrees)
+        if !plansGeneratedForLock {
+            plansGeneratedForLock = true
+            let generated = Self.makePlans(subject: subject)
+            DispatchQueue.main.async { [weak self] in
+                self?.plans = generated
+                self?.selectedPlanIndex = 0
+            }
+        }
+        let target = plans.indices.contains(selectedPlanIndex) ? plans[selectedPlanIndex].targetCenter : nil
+        let result = Self.makeResult(subject: subject, kind: kind, horizonDegrees: horizonDegrees, targetOverride: target)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isScanning else { return }
             self.composition = result
             self.statusText = result.guidance
         }
+    }
+
+    // MARK: - 云端视觉模型（可选，Key 只存本机）
+
+    private func cloudEndpoint() -> (url: String, model: String) {
+        switch cloudProvider {
+        case "zhipu":
+            return ("https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                    cloudModel.isEmpty ? "glm-4v-flash" : cloudModel)
+        case "doubao":
+            return ("https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+                    cloudModel.isEmpty ? "doubao-1.5-vision-pro-32k-250115" : cloudModel)
+        default:
+            return ("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+                    cloudModel.isEmpty ? "qwen-vl-max" : cloudModel)
+        }
+    }
+
+    /// 截图发云端视觉模型拿主体框，之后本地跟踪。失败自动回退本地检测。
+    private func cloudScan(pixelBuffer: CVPixelBuffer) {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let context = CIContext()
+        guard let cg = context.createCGImage(ciImage, from: ciImage.extent) else { return }
+        let image = UIImage(cgImage: cg)
+        let maxSide: CGFloat = 768
+        let scale = min(1, maxSide / max(image.size.width, image.size.height))
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let resized = UIGraphicsImageRenderer(size: size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.7) else { return }
+        let (endpoint, model) = cloudEndpoint()
+        guard let url = URL(string: endpoint) else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(cloudAPIKey)", forHTTPHeaderField: "Authorization")
+        let prompt = "分析这张取景图，只返回JSON，不要其他文字：{\"subject\":{\"x\":0.0,\"y\":0.0,\"w\":0.0,\"h\":0.0},\"kind\":\"主体类型\",\"advice\":\"一句构图建议\"}。subject是主体框，坐标0到1，原点左上角。"
+        let body: [String: Any] = [
+            "model": model,
+            "messages": [[
+                "role": "user",
+                "content": [
+                    ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]],
+                    ["type": "text", "text": prompt]
+                ]
+            ]]
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        DispatchQueue.main.async { [weak self] in self?.isCloudAnalyzing = true }
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let self else { return }
+            DispatchQueue.main.async { self.isCloudAnalyzing = false }
+            guard let data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = root["choices"] as? [[String: Any]],
+                  let message = choices.first?["message"] as? [String: Any],
+                  let content = message["content"] as? String,
+                  let box = Self.parseCloudBox(content) else {
+                DispatchQueue.main.async { self.statusText = "云端没返回，已切本地识别" }
+                return
+            }
+            // 云端框（左上原点）转 Vision 框（左下原点）后锁定跟踪
+            let visionBox = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+            self.analysisQueue.async {
+                let observation = VNDetectedObjectObservation(boundingBox: visionBox)
+                let track = VNTrackObjectRequest(detectedObjectObservation: observation)
+                track.trackingLevel = .accurate
+                self.trackRequest = track
+                self.lockedKind = "云端主体"
+                self.trackFailCount = 0
+                self.publish(subject: box, kind: "云端主体", horizonDegrees: 0)
+            }
+        }.resume()
+    }
+
+    private static func parseCloudBox(_ text: String) -> CGRect? {
+        guard let start = text.firstIndex(of: "{"),
+              let end = text.lastIndex(of: "}"),
+              let data = String(text[start...end]).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let subject = obj["subject"] as? [String: Any],
+              let x = (subject["x"] as? NSNumber)?.doubleValue,
+              let y = (subject["y"] as? NSNumber)?.doubleValue,
+              let w = (subject["w"] as? NSNumber)?.doubleValue,
+              let h = (subject["h"] as? NSNumber)?.doubleValue,
+              w > 0.02, h > 0.02 else { return nil }
+        return CGRect(x: max(0, min(x, 0.98)), y: max(0, min(y, 0.98)),
+                      width: min(w, 1), height: min(h, 1))
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     // MARK: - 场景识别（多帧投票去抖）
@@ -545,13 +686,34 @@ final class CameraManager: NSObject, ObservableObject {
         CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
     }
 
-    private static func makeResult(subject: CGRect, kind: String, horizonDegrees: Double) -> CompositionResult {
+    private static func makePlans(subject: CGRect) -> [CompositionPlan] {
         let center = CGPoint(x: subject.midX, y: subject.midY)
         let thirds: [CGPoint] = [
             CGPoint(x: 1.0 / 3, y: 1.0 / 3), CGPoint(x: 2.0 / 3, y: 1.0 / 3),
             CGPoint(x: 1.0 / 3, y: 2.0 / 3), CGPoint(x: 2.0 / 3, y: 2.0 / 3)
         ]
-        let target = thirds.min(by: {
+        let nearestThird = thirds.min(by: {
+            hypot($0.x - center.x, $0.y - center.y) < hypot($1.x - center.x, $1.y - center.y)
+        }) ?? center
+        func score(_ t: CGPoint, bonus: Int) -> Int {
+            max(55, min(98, 96 - Int(hypot(t.x - center.x, t.y - center.y) * 90) + bonus))
+        }
+        let leading = CGPoint(x: center.x < 0.5 ? 2.0 / 3 : 1.0 / 3, y: 0.55)
+        let frame = CGPoint(x: 0.5, y: 0.45)
+        return [
+            CompositionPlan(id: "thirds", name: "三分法", targetCenter: nearestThird, recommendScore: score(nearestThird, bonus: 4), note: "主体落在三分交点"),
+            CompositionPlan(id: "leading", name: "引导线", targetCenter: leading, recommendScore: score(leading, bonus: 0), note: "给视线留出延伸方向"),
+            CompositionPlan(id: "frame", name: "框架构图", targetCenter: frame, recommendScore: score(frame, bonus: -3), note: "主体居中突出层次")
+        ]
+    }
+
+    private static func makeResult(subject: CGRect, kind: String, horizonDegrees: Double, targetOverride: CGPoint? = nil) -> CompositionResult {
+        let center = CGPoint(x: subject.midX, y: subject.midY)
+        let thirds: [CGPoint] = [
+            CGPoint(x: 1.0 / 3, y: 1.0 / 3), CGPoint(x: 2.0 / 3, y: 1.0 / 3),
+            CGPoint(x: 1.0 / 3, y: 2.0 / 3), CGPoint(x: 2.0 / 3, y: 2.0 / 3)
+        ]
+        let target = targetOverride ?? thirds.min(by: {
             hypot($0.x - center.x, $0.y - center.y) < hypot($1.x - center.x, $1.y - center.y)
         }) ?? center
 

@@ -2,263 +2,382 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+private let accentYellow = Color(red: 1.0, green: 0.78, blue: 0.05)
+private let alignGreen = Color(red: 0.2, green: 0.95, blue: 0.45)
+
 struct ContentView: View {
     @StateObject private var camera = CameraManager()
     @State private var focusPoint: CGPoint?
     @State private var pinchBaseZoom: CGFloat = 1.0
     @State private var poseIndex = 0
-    @State private var showPose = true
+    @State private var showPose = false
+    @State private var showSettings = false
+    @State private var mode = "照片"
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
             if camera.isAuthorized {
-                VStack(spacing: 0) {
-                    previewArea
-                    controls
-                }
+                cameraScreen
             } else {
                 permissionView
             }
-
             if camera.savedFlash {
-                Color.white.opacity(0.85).ignoresSafeArea()
-                    .allowsHitTesting(false)
+                Color.white.opacity(0.85).ignoresSafeArea().allowsHitTesting(false)
             }
         }
         .preferredColorScheme(.dark)
         .onAppear { camera.start() }
+        .onDisappear { camera.stop() }
         .onChange(of: camera.sceneLabel) { _, scene in
             poseIndex = PoseTemplate.recommendedIndex(for: scene)
         }
-        .onDisappear { camera.stop() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(camera: camera)
+        }
     }
 
-    // MARK: - 取景区
-
-    private var previewArea: some View {
+    private var cameraScreen: some View {
         GeometryReader { geo in
-            let width = geo.size.width
-            let height = min(width * 4 / 3, geo.size.height)
+            let w = geo.size.width
+            let h = geo.size.height
             ZStack {
+                // 全屏取景
                 if camera.isDemoMode {
                     DemoSceneView(subjectBox: camera.demoSubjectBox)
-                        .frame(width: width, height: height)
-                        .clipped()
+                        .frame(width: w, height: h).clipped()
                 } else {
                     CameraPreview(session: camera.session, manager: camera)
-                        .frame(width: width, height: height)
-                        .clipped()
+                        .frame(width: w, height: h).clipped()
                 }
-
                 if camera.showGrid {
-                    GridOverlay()
-                        .frame(width: width, height: height)
+                    GridOverlay().frame(width: w, height: h)
                 }
-
                 if let result = camera.composition {
-                    CompositionOverlay(result: result, size: CGSize(width: width, height: height))
+                    CompositionOverlay(result: result, size: CGSize(width: w, height: h))
                 }
-
                 if showPose && camera.isScanning {
                     PoseSilhouetteView(pose: PoseTemplate.all[poseIndex])
-                        .frame(width: width, height: height)
-                        .allowsHitTesting(false)
+                        .frame(width: w, height: h).allowsHitTesting(false)
                 }
-
                 if let point = focusPoint {
                     RoundedRectangle(cornerRadius: 4)
-                        .stroke(Color.yellow, lineWidth: 1.5)
-                        .frame(width: 72, height: 72)
-                        .position(point)
+                        .stroke(accentYellow, lineWidth: 1.5)
+                        .frame(width: 72, height: 72).position(point)
                 }
-
+                // 上下渐变压暗，保证文字可读
                 VStack {
-                    guidancePill
-                    if !camera.sceneLabel.isEmpty {
-                        Text("场景 · \(camera.sceneLabel) · 姿势 \(PoseTemplate.all[poseIndex].name)")
-                            .font(.caption.bold())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.5), in: Capsule())
-                            .padding(.top, 6)
-                    }
+                    LinearGradient(colors: [.black.opacity(0.55), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 170)
                     Spacer()
-                    HStack {
-                        if let result = camera.composition {
-                            scoreBadge(result)
+                    LinearGradient(colors: [.clear, .black.opacity(0.75)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 300)
+                }
+                .allowsHitTesting(false)
+
+                VStack(spacing: 0) {
+                    topBar
+                    guidancePill.padding(.top, 10)
+                    HStack(alignment: .top) {
+                        if !camera.sceneLabel.isEmpty && camera.isScanning {
+                            sceneChip
                         }
                         Spacer()
-                        zoomButtons
+                        if let result = camera.composition {
+                            scoreRing(result)
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    Spacer()
+                    if camera.isScanning && !camera.plans.isEmpty {
+                        planCards.padding(.bottom, 12)
+                    }
+                    modeRow
+                    zoomCapsule.padding(.top, 10)
+                    bottomBar.padding(.top, 14).padding(.bottom, 26)
                 }
-                .frame(width: width, height: height)
             }
-            .frame(width: width, height: height)
             .contentShape(Rectangle())
             .onTapGesture { location in
                 focusPoint = location
                 camera.focus(at: location)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    focusPoint = nil
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { focusPoint = nil }
             }
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        camera.setZoom(pinchBaseZoom * value)
-                    }
-                    .onEnded { _ in
-                        pinchBaseZoom = camera.zoomFactor
-                    }
-            )
+            .gesture(MagnificationGesture()
+                .onChanged { camera.setZoom(pinchBaseZoom * $0) }
+                .onEnded { _ in pinchBaseZoom = camera.zoomFactor })
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: UIScreen.main.bounds.width * 4 / 3)
+        .ignoresSafeArea()
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button { camera.showGrid.toggle() } label: {
+                Image(systemName: "grid")
+                    .foregroundColor(camera.showGrid ? accentYellow : .white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.35), in: Circle())
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.slash.fill").font(.caption)
+                Text("AI").font(.subheadline.bold())
+            }
+            .foregroundColor(camera.isScanning ? .black : .white)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(camera.isScanning ? accentYellow : Color.black.opacity(0.35), in: Capsule())
+            Spacer()
+            Button { showSettings = true } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundColor(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.35), in: Circle())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 54)
     }
 
     private var guidancePill: some View {
-        Text(camera.statusText)
-            .font(.subheadline.weight(.medium))
-            .foregroundColor(.white)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.55), in: Capsule())
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 320)
-            .padding(.top, 12)
-    }
-
-    private func scoreBadge(_ result: CompositionResult) -> some View {
-        VStack(spacing: 0) {
-            Text("\(result.score)")
-                .font(.title3.bold())
-            Text(result.subjectKind)
-                .font(.caption2)
+        let aligned = camera.composition?.aligned == true
+        return HStack(spacing: 7) {
+            if aligned {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(alignGreen)
+            } else if camera.isCloudAnalyzing {
+                ProgressView().tint(accentYellow).scaleEffect(0.8)
+            } else {
+                Circle().fill(accentYellow).frame(width: 7, height: 7)
+            }
+            Text(camera.statusText)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
         }
-        .foregroundColor(result.aligned ? .green : .yellow)
-        .frame(width: 56, height: 56)
-        .background(Color.black.opacity(0.55), in: Circle())
+        .foregroundColor(.white)
+        .padding(.horizontal, 16).padding(.vertical, 9)
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().stroke(aligned ? alignGreen.opacity(0.7) : Color.white.opacity(0.15), lineWidth: 1))
     }
 
-    private var zoomButtons: some View {
-        HStack(spacing: 6) {
-            ForEach([1.0, 2.0, 3.0], id: \.self) { factor in
+    private var sceneChip: some View {
+        Text("场景 · \(camera.sceneLabel)")
+            .font(.caption.bold()).foregroundColor(.white)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.black.opacity(0.5), in: Capsule())
+    }
+
+    private func scoreRing(_ result: CompositionResult) -> some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.25), lineWidth: 4)
+            Circle()
+                .trim(from: 0, to: CGFloat(result.score) / 100)
+                .stroke(result.aligned ? alignGreen : accentYellow,
+                        style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 0) {
+                Text("\(result.score)").font(.title3.bold())
+                Text("构图分").font(.system(size: 9))
+            }
+            .foregroundColor(.white)
+        }
+        .frame(width: 62, height: 62)
+        .background(Color.black.opacity(0.35), in: Circle())
+    }
+
+    private var planCards: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(camera.plans.enumerated()), id: \.element.id) { index, plan in
+                Button { camera.selectPlan(index) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(plan.name).font(.subheadline.bold())
+                            Spacer()
+                            if index == camera.selectedPlanIndex {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(accentYellow).font(.caption)
+                            }
+                        }
+                        Text(plan.note).font(.caption2).foregroundColor(.white.opacity(0.75))
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text("推荐 \(plan.recommendScore)")
+                                .font(.caption2.bold()).foregroundColor(alignGreen)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.2))
+                                    Capsule().fill(alignGreen)
+                                        .frame(width: g.size.width * CGFloat(plan.recommendScore) / 100)
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                    .foregroundColor(.white)
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.black.opacity(0.55),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14)
+                        .stroke(index == camera.selectedPlanIndex ? accentYellow : Color.white.opacity(0.15),
+                                lineWidth: index == camera.selectedPlanIndex ? 1.6 : 1))
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private var modeRow: some View {
+        HStack(spacing: 26) {
+            ForEach(["人像", "照片", "视频", "更多"], id: \.self) { item in
+                Button {
+                    mode = item
+                    if item == "人像" {
+                        showPose.toggle()
+                        if showPose && !camera.isScanning { camera.toggleScanning() }
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        Text(item)
+                            .font(.subheadline.weight(mode == item ? .bold : .regular))
+                            .foregroundColor(mode == item ? .white : .white.opacity(0.65))
+                        Capsule()
+                            .fill(mode == item ? accentYellow : Color.clear)
+                            .frame(width: 18, height: 3)
+                    }
+                }
+            }
+        }
+    }
+
+    private var zoomCapsule: some View {
+        HStack(spacing: 4) {
+            ForEach([1.0, 2.0, 3.0, 5.0], id: \.self) { factor in
                 Button {
                     pinchBaseZoom = factor
                     camera.setZoom(factor)
                 } label: {
-                    Text("\(Int(factor))×")
+                    Text("\(Int(factor))x")
                         .font(.footnote.bold())
-                        .foregroundColor(abs(camera.zoomFactor - factor) < 0.1 ? .yellow : .white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.black.opacity(0.55), in: Circle())
+                        .foregroundColor(abs(camera.zoomFactor - factor) < 0.1 ? .black : .white)
+                        .frame(width: 40, height: 30)
+                        .background(abs(camera.zoomFactor - factor) < 0.1 ? accentYellow : Color.clear,
+                                    in: Capsule())
                 }
             }
         }
+        .padding(4)
+        .background(Color.black.opacity(0.45), in: Capsule())
     }
 
-    // MARK: - 控制区
-
-    private var controls: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Button {
-                    camera.showGrid.toggle()
-                } label: {
-                    Image(systemName: "grid")
-                        .font(.title3)
-                        .foregroundColor(camera.showGrid ? .yellow : .gray)
-                        .frame(width: 52, height: 52)
+    private var bottomBar: some View {
+        HStack {
+            // 相册缩略图位
+            Group {
+                if let thumb = camera.lastThumbnail {
+                    Image(uiImage: thumb).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo.on.rectangle")
+                        .foregroundColor(.white.opacity(0.8))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.white.opacity(0.12))
                 }
+            }
+            .frame(width: 46, height: 46)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.5), lineWidth: 1))
 
-                Spacer()
-
-                Button {
-                    camera.toggleScanning()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: camera.isScanning ? "stop.circle.fill" : "sparkles")
-                        Text(camera.isScanning ? "停止引导" : "AI 构图")
-                            .font(.headline)
+            Spacer()
+            Button { camera.capturePhoto() } label: {
+                ZStack {
+                    Circle()
+                        .stroke(camera.composition?.aligned == true ? alignGreen : Color.white, lineWidth: 4)
+                        .frame(width: 74, height: 74)
+                        .shadow(color: camera.composition?.aligned == true ? alignGreen.opacity(0.8) : .clear, radius: 12)
+                    Circle().fill(Color.white).frame(width: 62, height: 62)
+                }
+            }
+            Spacer()
+            VStack(spacing: 10) {
+                Button { camera.toggleScanning() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: camera.isScanning ? "stop.fill" : "wand.and.stars")
+                        Text(camera.isScanning ? "停止" : "AI构图").font(.subheadline.bold())
                     }
-                    .foregroundColor(camera.isScanning ? .black : .yellow)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(
-                        camera.isScanning ? Color.yellow : Color.white.opacity(0.14),
-                        in: Capsule()
-                    )
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(accentYellow, in: Capsule())
                 }
-
-                Spacer()
-
-                Button {
-                    poseIndex = (poseIndex + 1) % PoseTemplate.all.count
-                    showPose = true
-                } label: {
-                    Image(systemName: "figure.stand")
-                        .font(.title3)
-                        .foregroundColor(.white)
-                        .frame(width: 52, height: 52)
-                }
-
                 Button {
                     camera.switchCamera()
                     pinchBaseZoom = 1.0
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
-                        .font(.title3)
                         .foregroundColor(.white)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.4), in: Circle())
                 }
             }
-            .padding(.horizontal, 20)
-
-            Button {
-                camera.capturePhoto()
-            } label: {
-                ZStack {
-                    Circle()
-                        .stroke(camera.composition?.aligned == true ? Color.green : Color.white,
-                                lineWidth: 4)
-                        .frame(width: 76, height: 76)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 64, height: 64)
-                }
-            }
-            .padding(.bottom, 8)
-
-            Text("黄框是现在的主体，绿虚线框是建议位置，快门变绿就是对齐了")
-                .font(.caption)
-                .foregroundColor(.gray)
-                .padding(.bottom, 10)
+            .frame(width: 96)
         }
-        .padding(.top, 16)
+        .padding(.horizontal, 22)
     }
 
     private var permissionView: some View {
         VStack(spacing: 16) {
-            Image(systemName: "camera.fill")
-                .font(.largeTitle)
-                .foregroundColor(.yellow)
-            Text(camera.statusText)
-                .foregroundColor(.white)
+            Image(systemName: "camera.fill").font(.largeTitle).foregroundColor(accentYellow)
+            Text(camera.statusText).foregroundColor(.white)
             Button("去设置打开相机权限") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
                 }
             }
-            .foregroundColor(.yellow)
+            .foregroundColor(accentYellow)
         }
         .padding()
+    }
+}
+
+// MARK: - 设置（云端视觉模型，可选）
+
+struct SettingsView: View {
+    @ObservedObject var camera: CameraManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var apiKey: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("云端视觉模型（可选）") {
+                    Picker("服务商", selection: $camera.cloudProvider) {
+                        Text("通义千问 VL").tag("qwen")
+                        Text("智谱 GLM-4V").tag("zhipu")
+                        Text("豆包视觉").tag("doubao")
+                    }
+                    SecureField("API Key（只存本机）", text: $apiKey)
+                    TextField("模型名（留空用默认）", text: $camera.cloudModel)
+                        .autocorrectionDisabled()
+                    Text("填了 Key 后，点 AI构图会截图发给模型定主体和构图，之后本地跟踪；不填走本地识别。Key 只保存在这台手机，不上传到我们的服务器（我们没有服务器）。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Section {
+                    Button("保存") {
+                        camera.cloudAPIKey = apiKey.trimmingCharacters(in: .whitespaces)
+                        dismiss()
+                    }
+                    if !camera.cloudAPIKey.isEmpty {
+                        Button("清除 Key", role: .destructive) {
+                            camera.cloudAPIKey = ""
+                            apiKey = ""
+                        }
+                    }
+                }
+            }
+            .navigationTitle("设置")
+            .onAppear { apiKey = camera.cloudAPIKey }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -341,7 +460,19 @@ struct CompositionOverlay: View {
                 .frame(width: subject.width, height: subject.height)
                 .position(x: subject.midX, y: subject.midY)
 
+            Text(result.aligned ? "主体已对齐" : "主体")
+                .font(.caption2.bold())
+                .foregroundColor(.black)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(result.aligned ? Color(red: 0.2, green: 0.95, blue: 0.45) : Color(red: 1.0, green: 0.78, blue: 0.05), in: Capsule())
+                .position(x: subject.midX, y: max(subject.minY - 12, 12))
             if !result.aligned {
+                Text("理想位置")
+                    .font(.caption2.bold())
+                    .foregroundColor(Color(red: 0.2, green: 0.95, blue: 0.45))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .position(x: target.midX, y: max(target.minY - 12, 12))
                 Path { path in
                     path.move(to: CGPoint(x: subject.midX, y: subject.midY))
                     path.addLine(to: CGPoint(x: target.midX, y: target.midY))
