@@ -31,6 +31,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// 模拟器演示模式：模拟器没有真摄像头，用合成画面模拟取景，
     /// 构图框、引导文案、评分走和真机相同的界面逻辑。
     @Published var isDemoMode = false
+    @Published var sceneLabel = ""
     @Published var demoSubjectBox = CGRect(x: 0.33, y: 0.25, width: 0.34, height: 0.5)
 
     let session = AVCaptureSession()
@@ -46,6 +47,12 @@ final class CameraManager: NSObject, ObservableObject {
     private var isAnalyzing = false
     private var lastAnalysisTime = Date.distantPast
     private var scanningFlag = false
+    private var trackRequest: VNTrackObjectRequest?
+    private let sequenceHandler = VNSequenceRequestHandler()
+    private var lockedKind = ""
+    private var trackFailCount = 0
+    private var sceneVotes: [String] = []
+    private var frameCount = 0
     private var demoTimer: Timer?
     private var demoTime: Double = 0
 
@@ -326,9 +333,11 @@ final class CameraManager: NSObject, ObservableObject {
         isScanning.toggle()
         scanningFlag = isScanning
         if isScanning {
-            statusText = "正在看画面…"
+            trackRequest = nil; trackFailCount = 0
+            statusText = "正在找主体…"
         } else {
             composition = nil
+            trackRequest = nil; trackFailCount = 0
             statusText = "点「AI 构图」开始引导"
         }
     }
@@ -383,63 +392,153 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 构图分析
+    // MARK: - 构图分析（检测一次 + 跟踪锁定，学 BuNanYou 的稳定思路，代码自写）
 
     private func analyze(pixelBuffer: CVPixelBuffer) {
-        let faceRequest = VNDetectFaceRectanglesRequest()
-        let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
+        frameCount += 1
+        // 场景分类：每 4 帧一次，多帧投票去抖
+        if frameCount % 4 == 0 { classifyScene(pixelBuffer: pixelBuffer) }
+
+        // 地平线每帧测（便宜）
         let horizonRequest = VNDetectHorizonRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-        do {
-            try handler.perform([faceRequest, saliencyRequest, horizonRequest])
-        } catch {
+        try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+            .perform([horizonRequest])
+        let horizonDegrees = Double(abs((horizonRequest.results?.first?.angle ?? 0) * 180 / .pi))
+
+        if let request = trackRequest {
+            // 已锁定：只跟踪，不重新猜主体
+            do {
+                try sequenceHandler.perform([request], on: pixelBuffer, orientation: .up)
+            } catch {
+                trackLost()
+                return
+            }
+            guard let obs = request.results?.first as? VNDetectedObjectObservation,
+                  obs.confidence > 0.3 else {
+                trackFailCount += 1
+                if trackFailCount >= 3 { trackLost() }
+                return
+            }
+            trackFailCount = 0
+            let box = Self.topLeftBox(fromVision: obs.boundingBox)
+            // 跟踪框做轻微平滑压抖，但不换主体
+            let prev = composition?.subjectBox ?? box
+            let a: CGFloat = 0.45
+            let smoothed = CGRect(
+                x: prev.minX + (box.minX - prev.minX) * a,
+                y: prev.minY + (box.minY - prev.minY) * a,
+                width: prev.width + (box.width - prev.width) * a,
+                height: prev.height + (box.height - prev.height) * a
+            )
+            publish(subject: smoothed, kind: lockedKind, horizonDegrees: horizonDegrees)
             return
         }
 
-        var subjectBox: CGRect?
-        var subjectKind = "主体"
+        // 未锁定：检测一次定主体（人脸优先，显著性兜底）
+        let faceRequest = VNDetectFaceRectanglesRequest()
+        let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        do { try handler.perform([faceRequest, saliencyRequest]) } catch { return }
 
-        // 有人脸时以人脸为锚，往下扩出上半身范围
+        var visionBox: CGRect?
+        var kind = "主体"
         if let faces = faceRequest.results, !faces.isEmpty {
             var union = faces[0].boundingBox
             for face in faces.dropFirst() { union = union.union(face.boundingBox) }
-            var box = Self.topLeftBox(fromVision: union)
-            let expandW = box.width * 0.9
-            box = CGRect(
-                x: box.minX - expandW / 2,
-                y: box.minY - box.height * 0.35,
-                width: box.width + expandW,
-                height: box.height * 3.0
-            )
-            subjectBox = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-            subjectKind = faces.count > 1 ? "\(faces.count) 张人脸" : "人脸"
+            // Vision 坐标原点左下：往下扩上半身 = minY 减小
+            let expandW = union.width * 0.9
+            visionBox = CGRect(
+                x: union.minX - expandW / 2,
+                y: union.minY - union.height * 2.0,
+                width: union.width + expandW,
+                height: union.height * 3.0
+            ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            kind = faces.count > 1 ? "\(faces.count) 张人脸" : "人脸"
         } else if let salient = saliencyRequest.results?.first?.salientObjects,
                   let best = salient
                     .filter({ $0.boundingBox.width * $0.boundingBox.height < 0.9 })
                     .max(by: { $0.confidence < $1.confidence }) {
-            subjectBox = Self.topLeftBox(fromVision: best.boundingBox)
-            subjectKind = "主体"
+            visionBox = best.boundingBox
         }
 
-        let horizonDegrees = Double(abs((horizonRequest.results?.first?.angle ?? 0) * 180 / .pi))
-
-        guard let subject = subjectBox, subject.width > 0.01, subject.height > 0.01 else {
+        guard let box = visionBox, box.width > 0.02, box.height > 0.02 else {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isScanning else { return }
-                self.composition = nil
-                self.statusText = "没找到明显主体，换个角度或靠近一点"
+                self.statusText = "没找到明显主体，对准主体再点一次"
             }
             return
         }
+        // 锁定：之后逐帧跟踪这个框
+        let observation = VNDetectedObjectObservation(boundingBox: box)
+        let request = VNTrackObjectRequest(detectedObjectObservation: observation)
+        request.trackingLevel = .accurate
+        trackRequest = request
+        lockedKind = kind
+        trackFailCount = 0
+        publish(subject: Self.topLeftBox(fromVision: box), kind: kind, horizonDegrees: horizonDegrees)
+    }
 
-        let result = Self.makeResult(
-            subject: subject, kind: subjectKind, horizonDegrees: horizonDegrees
-        )
+    private func trackLost() {
+        trackRequest = nil
+        trackFailCount = 0
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.composition = nil
+            self.isScanning = false
+            self.scanningFlag = false
+            self.statusText = "跟丢了，点「AI 构图」重新扫描"
+        }
+    }
+
+    private func publish(subject: CGRect, kind: String, horizonDegrees: Double) {
+        let result = Self.makeResult(subject: subject, kind: kind, horizonDegrees: horizonDegrees)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isScanning else { return }
             self.composition = result
             self.statusText = result.guidance
         }
+    }
+
+    // MARK: - 场景识别（多帧投票去抖）
+
+    private func classifyScene(pixelBuffer: CVPixelBuffer) {
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let top = request.results?.first, top.confidence > 0.08 else { return }
+        let label = Self.sceneCategory(for: top.identifier)
+        sceneVotes.append(label)
+        if sceneVotes.count > 5 { sceneVotes.removeFirst(sceneVotes.count - 5) }
+        // 5 帧窗口多数、至少 2 票才认
+        let counts = Dictionary(grouping: sceneVotes, by: { $0 }).mapValues(\.count)
+        guard let winner = counts.max(by: { $0.value < $1.value }), winner.value >= 2 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.sceneLabel != winner.key else { return }
+            self.sceneLabel = winner.key
+        }
+    }
+
+    private static func sceneCategory(for identifier: String) -> String {
+        let id = identifier.lowercased()
+        if id.contains("beach") || id.contains("coast") || id.contains("ocean") || id.contains("sea") || id.contains("lake") {
+            return "海边"
+        }
+        if id.contains("cafe") || id.contains("coffee") || id.contains("restaurant") || id.contains("bar") {
+            return "咖啡厅"
+        }
+        if id.contains("park") || id.contains("garden") || id.contains("forest") || id.contains("grass") || id.contains("tree") {
+            return "公园绿地"
+        }
+        if id.contains("mountain") || id.contains("snow") || id.contains("alpine") {
+            return "雪山"
+        }
+        if id.contains("night") || id.contains("cityscape") {
+            return "城市夜景"
+        }
+        if id.contains("street") || id.contains("building") || id.contains("urban") || id.contains("city") {
+            return "街道"
+        }
+        return "通用场景"
     }
 
     private static func topLeftBox(fromVision box: CGRect) -> CGRect {
@@ -448,7 +547,6 @@ final class CameraManager: NSObject, ObservableObject {
 
     private static func makeResult(subject: CGRect, kind: String, horizonDegrees: Double) -> CompositionResult {
         let center = CGPoint(x: subject.midX, y: subject.midY)
-        // 目标：离主体最近的三分法交点
         let thirds: [CGPoint] = [
             CGPoint(x: 1.0 / 3, y: 1.0 / 3), CGPoint(x: 2.0 / 3, y: 1.0 / 3),
             CGPoint(x: 1.0 / 3, y: 2.0 / 3), CGPoint(x: 2.0 / 3, y: 2.0 / 3)
@@ -466,24 +564,28 @@ final class CameraManager: NSObject, ObservableObject {
         targetBox.origin.x = max(0, min(targetBox.origin.x, 1 - targetBox.width))
         targetBox.origin.y = max(0, min(targetBox.origin.y, 1 - targetBox.height))
 
-        let dx = target.x - center.x   // 主体需要往右挪的量（归一化）
-        let dy = target.y - center.y   // 主体需要往下挪的量
+        let dx = target.x - center.x
+        let dy = target.y - center.y
         let area = subject.width * subject.height
-
-        var parts: [String] = []
-        // 主体往右 = 手机往左转；主体往下 = 手机往上抬
-        if dx > 0.04 { parts.append("手机向左转一点") }
-        if dx < -0.04 { parts.append("手机向右转一点") }
-        if dy > 0.04 { parts.append("手机向上抬一点") }
-        if dy < -0.04 { parts.append("手机向下压一点") }
-        if horizonDegrees > 2.5 {
-            parts.append(String(format: "地平线歪了约 %.0f°，把手机转正", horizonDegrees))
-        }
-        if area < 0.03 { parts.append("主体太小，靠近一点或放大") }
-        if area > 0.65 { parts.append("主体太满，退后一点") }
-
         let aligned = abs(dx) <= 0.04 && abs(dy) <= 0.04 && horizonDegrees <= 2.5
-        let guidance = aligned ? "对齐了，可以拍" : parts.joined(separator: "，")
+
+        // 引导一次只给一条：水平歪 > 方向 > 大小
+        let guidance: String
+        if aligned {
+            guidance = "对齐了，可以拍"
+        } else if horizonDegrees > 2.5 {
+            guidance = String(format: "地平线歪了约 %.0f°，把手机转正", horizonDegrees)
+        } else if abs(dx) > 0.04 && abs(dx) >= abs(dy) {
+            guidance = dx > 0 ? "手机向左转一点" : "手机向右转一点"
+        } else if abs(dy) > 0.04 {
+            guidance = dy > 0 ? "手机向上抬一点" : "手机向下压一点"
+        } else if area < 0.03 {
+            guidance = "主体太小，靠近一点或放大"
+        } else if area > 0.65 {
+            guidance = "主体太满，退后一点"
+        } else {
+            guidance = "差不多了，稳住拍"
+        }
 
         var score = 100.0
         score -= Double(hypot(dx, dy)) * 220
@@ -514,7 +616,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard scanningFlag, !isAnalyzing else { return }
         let now = Date()
-        guard now.timeIntervalSince(lastAnalysisTime) > 0.35 else { return }
+        guard now.timeIntervalSince(lastAnalysisTime) > 0.25 else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastAnalysisTime = now
         isAnalyzing = true

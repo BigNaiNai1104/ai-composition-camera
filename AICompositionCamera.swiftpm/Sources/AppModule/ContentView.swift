@@ -6,6 +6,8 @@ struct ContentView: View {
     @StateObject private var camera = CameraManager()
     @State private var focusPoint: CGPoint?
     @State private var pinchBaseZoom: CGFloat = 1.0
+    @State private var poseIndex = 0
+    @State private var showPose = true
 
     var body: some View {
         ZStack {
@@ -27,6 +29,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { camera.start() }
+        .onChange(of: camera.sceneLabel) { _, scene in
+            poseIndex = PoseTemplate.recommendedIndex(for: scene)
+        }
         .onDisappear { camera.stop() }
     }
 
@@ -56,6 +61,12 @@ struct ContentView: View {
                     CompositionOverlay(result: result, size: CGSize(width: width, height: height))
                 }
 
+                if showPose && camera.isScanning {
+                    PoseSilhouetteView(pose: PoseTemplate.all[poseIndex])
+                        .frame(width: width, height: height)
+                        .allowsHitTesting(false)
+                }
+
                 if let point = focusPoint {
                     RoundedRectangle(cornerRadius: 4)
                         .stroke(Color.yellow, lineWidth: 1.5)
@@ -65,6 +76,15 @@ struct ContentView: View {
 
                 VStack {
                     guidancePill
+                    if !camera.sceneLabel.isEmpty {
+                        Text("场景 · \(camera.sceneLabel) · 姿势 \(PoseTemplate.all[poseIndex].name)")
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.5), in: Capsule())
+                            .padding(.top, 6)
+                    }
                     Spacer()
                     HStack {
                         if let result = camera.composition {
@@ -97,7 +117,8 @@ struct ContentView: View {
                     }
             )
         }
-        .aspectRatio(3 / 4, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .frame(height: UIScreen.main.bounds.width * 4 / 3)
     }
 
     private var guidancePill: some View {
@@ -108,8 +129,10 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color.black.opacity(0.55), in: Capsule())
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 320)
             .padding(.top, 12)
-            .padding(.horizontal, 16)
     }
 
     private func scoreBadge(_ result: CompositionResult) -> some View {
@@ -175,6 +198,16 @@ struct ContentView: View {
                 }
 
                 Spacer()
+
+                Button {
+                    poseIndex = (poseIndex + 1) % PoseTemplate.all.count
+                    showPose = true
+                } label: {
+                    Image(systemName: "figure.stand")
+                        .font(.title3)
+                        .foregroundColor(.white)
+                        .frame(width: 52, height: 52)
+                }
 
                 Button {
                     camera.switchCamera()
@@ -393,5 +426,82 @@ struct DemoSceneView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+
+// MARK: - 姿势剪影模板（自己画的简单人形，半透明叠加照着摆）
+
+struct PoseTemplate {
+    let name: String
+    /// 关节坐标（0...1，原点左上）：头、颈、左肩、右肩、左手、右手、髋、左脚、右脚
+    let joints: [CGPoint]
+
+    static let all: [PoseTemplate] = [
+        PoseTemplate(name: "站立看远方", joints: [
+            CGPoint(x: 0.50, y: 0.22), CGPoint(x: 0.50, y: 0.32),
+            CGPoint(x: 0.44, y: 0.34), CGPoint(x: 0.56, y: 0.34),
+            CGPoint(x: 0.40, y: 0.55), CGPoint(x: 0.62, y: 0.48),
+            CGPoint(x: 0.50, y: 0.58),
+            CGPoint(x: 0.44, y: 0.88), CGPoint(x: 0.57, y: 0.88)
+        ]),
+        PoseTemplate(name: "侧身走", joints: [
+            CGPoint(x: 0.52, y: 0.22), CGPoint(x: 0.50, y: 0.32),
+            CGPoint(x: 0.47, y: 0.34), CGPoint(x: 0.54, y: 0.34),
+            CGPoint(x: 0.38, y: 0.50), CGPoint(x: 0.64, y: 0.52),
+            CGPoint(x: 0.50, y: 0.58),
+            CGPoint(x: 0.36, y: 0.86), CGPoint(x: 0.63, y: 0.84)
+        ]),
+        PoseTemplate(name: "举手打招呼", joints: [
+            CGPoint(x: 0.50, y: 0.24), CGPoint(x: 0.50, y: 0.34),
+            CGPoint(x: 0.44, y: 0.36), CGPoint(x: 0.56, y: 0.36),
+            CGPoint(x: 0.38, y: 0.56), CGPoint(x: 0.68, y: 0.18),
+            CGPoint(x: 0.50, y: 0.60),
+            CGPoint(x: 0.45, y: 0.88), CGPoint(x: 0.56, y: 0.88)
+        ]),
+        PoseTemplate(name: "坐姿放松", joints: [
+            CGPoint(x: 0.50, y: 0.30), CGPoint(x: 0.50, y: 0.40),
+            CGPoint(x: 0.44, y: 0.42), CGPoint(x: 0.56, y: 0.42),
+            CGPoint(x: 0.36, y: 0.62), CGPoint(x: 0.64, y: 0.62),
+            CGPoint(x: 0.50, y: 0.64),
+            CGPoint(x: 0.34, y: 0.82), CGPoint(x: 0.66, y: 0.82)
+        ])
+    ]
+
+    static func recommendedIndex(for scene: String) -> Int {
+        switch scene {
+        case "海边", "雪山": return 2
+        case "街道", "城市夜景": return 1
+        case "咖啡厅": return 3
+        default: return 0
+        }
+    }
+}
+
+struct PoseSilhouetteView: View {
+    let pose: PoseTemplate
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let pts = pose.joints.map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            // 骨骼连线：颈-髋、肩-手、髋-脚
+            let bones: [(Int, Int)] = [(1, 6), (2, 4), (3, 5), (6, 7), (6, 8), (2, 3)]
+            ZStack {
+                Path { path in
+                    for (a, b) in bones {
+                        path.move(to: pts[a])
+                        path.addLine(to: pts[b])
+                    }
+                }
+                .stroke(Color.white.opacity(0.35),
+                        style: StrokeStyle(lineWidth: w * 0.055, lineCap: .round, lineJoin: .round))
+                Circle()
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: w * 0.11, height: w * 0.11)
+                    .position(pts[0])
+            }
+        }
     }
 }

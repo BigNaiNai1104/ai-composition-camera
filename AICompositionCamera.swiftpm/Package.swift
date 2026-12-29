@@ -12,7 +12,7 @@ let package = Package(
             name: "AI构图相机",
             targets: ["AppModule"],
             bundleIdentifier: "com.kangkang.aicompositioncamera",
-            displayVersion: "0.2",
+            displayVersion: "0.3",
             bundleVersion: "2",
             appIcon: .placeholder(icon: .camera),
             accentColor: .presetColor(.yellow),
