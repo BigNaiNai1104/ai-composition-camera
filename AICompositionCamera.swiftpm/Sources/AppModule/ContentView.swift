@@ -63,23 +63,23 @@ struct ContentView: View {
                 if let point = focusPoint {
                     RoundedRectangle(cornerRadius: 4)
                         .stroke(accentYellow, lineWidth: 1.5)
-                        .frame(width: 72, height: 72).position(point)
+                        .frame(width: 56, height: 56).position(point)
                 }
                 // 上下渐变压暗，保证文字可读
                 VStack {
                     LinearGradient(colors: [.black.opacity(0.55), .clear],
                                    startPoint: .top, endPoint: .bottom)
-                        .frame(height: 170)
+                        .frame(height: 130)
                     Spacer()
                     LinearGradient(colors: [.clear, .black.opacity(0.75)],
                                    startPoint: .top, endPoint: .bottom)
-                        .frame(height: 300)
+                        .frame(height: 240)
                 }
                 .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
                     topBar
-                    guidancePill.padding(.top, 10)
+                    guidancePill.padding(.top, 8)
                     HStack(alignment: .top) {
                         if !camera.sceneLabel.isEmpty && camera.isScanning {
                             sceneChip
@@ -93,17 +93,20 @@ struct ContentView: View {
                     .padding(.top, 8)
                     Spacer()
                     if camera.isScanning && !camera.plans.isEmpty {
-                        planCards.padding(.bottom, 12)
+                        planCards.padding(.bottom, 10)
                     }
                     modeRow
-                    zoomCapsule.padding(.top, 10)
-                    bottomBar.padding(.top, 14).padding(.bottom, 26)
+                    zoomCapsule.padding(.top, 8)
+                    bottomBar.padding(.top, 10).padding(.bottom, 18)
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture { location in
                 focusPoint = location
                 camera.focus(at: location)
+                if camera.isScanning && w > 0 && h > 0 {
+                    camera.selectSubject(at: CGPoint(x: location.x / w, y: location.y / h))
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { focusPoint = nil }
             }
             .gesture(MagnificationGesture()
@@ -118,32 +121,32 @@ struct ContentView: View {
             Button { camera.showGrid.toggle() } label: {
                 Image(systemName: "grid")
                     .foregroundColor(camera.showGrid ? accentYellow : .white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 32, height: 32)
                     .background(Color.black.opacity(0.35), in: Circle())
             }
             Spacer()
             HStack(spacing: 6) {
-                Image(systemName: "bolt.slash.fill").font(.caption)
-                Text("AI").font(.subheadline.bold())
+                Image(systemName: "bolt.slash.fill").font(.caption2)
+                Text("AI").font(.footnote.bold())
             }
             .foregroundColor(camera.isScanning ? .black : .white)
-            .padding(.horizontal, 14).padding(.vertical, 7)
+            .padding(.horizontal, 11).padding(.vertical, 5)
             .background(camera.isScanning ? accentYellow : Color.black.opacity(0.35), in: Capsule())
             Spacer()
             Button { showSettings = true } label: {
                 Image(systemName: "ellipsis")
                     .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 32, height: 32)
                     .background(Color.black.opacity(0.35), in: Circle())
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 54)
+        .padding(.top, 48)
     }
 
     private var guidancePill: some View {
         let aligned = camera.composition?.aligned == true
-        return HStack(spacing: 7) {
+        return HStack(spacing: 6) {
             if aligned {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(alignGreen)
             } else if camera.isCloudAnalyzing {
@@ -152,58 +155,61 @@ struct ContentView: View {
                 Circle().fill(accentYellow).frame(width: 7, height: 7)
             }
             Text(camera.statusText)
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .lineLimit(1)
         }
         .foregroundColor(.white)
-        .padding(.horizontal, 16).padding(.vertical, 9)
+        .padding(.horizontal, 13).padding(.vertical, 7)
         .background(Color.black.opacity(0.55), in: Capsule())
         .overlay(Capsule().stroke(aligned ? alignGreen.opacity(0.7) : Color.white.opacity(0.15), lineWidth: 1))
     }
 
     private var sceneChip: some View {
         Text("场景 · \(camera.sceneLabel)")
-            .font(.caption.bold()).foregroundColor(.white)
-            .padding(.horizontal, 10).padding(.vertical, 5)
+            .font(.caption2.bold()).foregroundColor(.white)
+            .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Color.black.opacity(0.5), in: Capsule())
     }
 
     private func scoreRing(_ result: CompositionResult) -> some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.25), lineWidth: 4)
+            Circle().stroke(Color.white.opacity(0.25), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: CGFloat(result.score) / 100)
                 .stroke(result.aligned ? alignGreen : accentYellow,
-                        style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 0) {
-                Text("\(result.score)").font(.title3.bold())
-                Text("构图分").font(.system(size: 9))
+                Text("\(result.score)").font(.headline.bold())
+                Text("构图分").font(.system(size: 8))
             }
             .foregroundColor(.white)
         }
-        .frame(width: 62, height: 62)
+        .frame(width: 48, height: 48)
         .background(Color.black.opacity(0.35), in: Circle())
     }
 
     private var planCards: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ForEach(Array(camera.plans.enumerated()), id: \.element.id) { index, plan in
                 Button { camera.selectPlan(index) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(plan.name).font(.subheadline.bold())
+                            Text(plan.name).font(.footnote.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             Spacer()
                             if index == camera.selectedPlanIndex {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundColor(accentYellow).font(.caption)
                             }
                         }
-                        Text(plan.note).font(.caption2).foregroundColor(.white.opacity(0.75))
-                            .lineLimit(1)
+                        Text(plan.note).font(.caption2).foregroundColor(.white.opacity(0.8))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: 28, alignment: .topLeading)
                         HStack(spacing: 5) {
                             Text("推荐 \(plan.recommendScore)")
                                 .font(.caption2.bold()).foregroundColor(alignGreen)
+                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Color.white.opacity(0.2))
@@ -215,7 +221,7 @@ struct ContentView: View {
                         }
                     }
                     .foregroundColor(.white)
-                    .padding(11)
+                    .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.55),
                                 in: RoundedRectangle(cornerRadius: 14))
@@ -225,11 +231,11 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
     }
 
     private var modeRow: some View {
-        HStack(spacing: 26) {
+        HStack(spacing: 22) {
             ForEach(["人像", "照片", "视频", "更多"], id: \.self) { item in
                 Button {
                     mode = item
@@ -240,7 +246,7 @@ struct ContentView: View {
                 } label: {
                     VStack(spacing: 4) {
                         Text(item)
-                            .font(.subheadline.weight(mode == item ? .bold : .regular))
+                            .font(.footnote.weight(mode == item ? .bold : .regular))
                             .foregroundColor(mode == item ? .white : .white.opacity(0.65))
                         Capsule()
                             .fill(mode == item ? accentYellow : Color.clear)
@@ -261,13 +267,13 @@ struct ContentView: View {
                     Text("\(Int(factor))x")
                         .font(.footnote.bold())
                         .foregroundColor(abs(camera.zoomFactor - factor) < 0.1 ? .black : .white)
-                        .frame(width: 40, height: 30)
+                        .frame(width: 34, height: 26)
                         .background(abs(camera.zoomFactor - factor) < 0.1 ? accentYellow : Color.clear,
                                     in: Capsule())
                 }
             }
         }
-        .padding(4)
+        .padding(3)
         .background(Color.black.opacity(0.45), in: Capsule())
     }
 
@@ -284,7 +290,7 @@ struct ContentView: View {
                         .background(Color.white.opacity(0.12))
                 }
             }
-            .frame(width: 46, height: 46)
+            .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.5), lineWidth: 1))
 
@@ -292,10 +298,10 @@ struct ContentView: View {
             Button { camera.capturePhoto() } label: {
                 ZStack {
                     Circle()
-                        .stroke(camera.composition?.aligned == true ? alignGreen : Color.white, lineWidth: 4)
-                        .frame(width: 74, height: 74)
+                        .stroke(camera.composition?.aligned == true ? alignGreen : Color.white, lineWidth: 3)
+                        .frame(width: 58, height: 58)
                         .shadow(color: camera.composition?.aligned == true ? alignGreen.opacity(0.8) : .clear, radius: 12)
-                    Circle().fill(Color.white).frame(width: 62, height: 62)
+                    Circle().fill(Color.white).frame(width: 48, height: 48)
                 }
             }
             Spacer()
@@ -303,10 +309,10 @@ struct ContentView: View {
                 Button { camera.toggleScanning() } label: {
                     HStack(spacing: 5) {
                         Image(systemName: camera.isScanning ? "stop.fill" : "wand.and.stars")
-                        Text(camera.isScanning ? "停止" : "AI构图").font(.subheadline.bold())
+                        Text(camera.isScanning ? "停止" : "AI构图").font(.footnote.bold())
                     }
                     .foregroundColor(.black)
-                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .padding(.horizontal, 13).padding(.vertical, 8)
                     .background(accentYellow, in: Capsule())
                 }
                 Button {
@@ -315,13 +321,13 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 32, height: 32)
                         .background(Color.black.opacity(0.4), in: Circle())
                 }
             }
-            .frame(width: 96)
+            .frame(width: 84)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 18)
     }
 
     private var permissionView: some View {
@@ -409,6 +415,10 @@ struct CameraPreview: UIViewRepresentable {
         var previewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
         }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            previewLayer.frame = bounds
+        }
     }
 }
 
@@ -465,14 +475,14 @@ struct CompositionOverlay: View {
                 .foregroundColor(.black)
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(result.aligned ? Color(red: 0.2, green: 0.95, blue: 0.45) : Color(red: 1.0, green: 0.78, blue: 0.05), in: Capsule())
-                .position(x: subject.midX, y: max(subject.minY - 12, 12))
+                .position(x: min(max(subject.midX, 34), size.width - 34), y: subject.minY + 13)
             if !result.aligned {
                 Text("理想位置")
                     .font(.caption2.bold())
                     .foregroundColor(Color(red: 0.2, green: 0.95, blue: 0.45))
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Color.black.opacity(0.55), in: Capsule())
-                    .position(x: target.midX, y: max(target.minY - 12, 12))
+                    .position(x: min(max(target.minX + 40, 44), size.width - 44), y: target.minY + (abs(target.minY - subject.minY) < 30 ? 36 : 13))
                 Path { path in
                     path.move(to: CGPoint(x: subject.midX, y: subject.midY))
                     path.addLine(to: CGPoint(x: target.midX, y: target.midY))

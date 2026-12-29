@@ -77,6 +77,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var frameCount = 0
     private var plansGeneratedForLock = false
     private var pendingCloudScan = false
+    private var pendingTapPoint: CGPoint?
     private var demoTimer: Timer?
     private var demoTime: Double = 0
 
@@ -353,6 +354,17 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// 点按画面选主体：以点击点为中心生成合理大小的框并锁定跟踪。
+    /// point 为 0...1 归一化坐标（原点左上）。
+    func selectSubject(at point: CGPoint) {
+        guard isScanning, !isDemoMode else { return }
+        let clamped = CGPoint(x: min(max(point.x, 0.05), 0.95), y: min(max(point.y, 0.05), 0.95))
+        analysisQueue.async { [weak self] in
+            self?.pendingTapPoint = clamped
+        }
+        statusText = "已点选主体，正在锁定…"
+    }
+
     func toggleScanning() {
         isScanning.toggle()
         scanningFlag = isScanning
@@ -438,6 +450,27 @@ final class CameraManager: NSObject, ObservableObject {
             .perform([horizonRequest])
         let horizonDegrees = Double(abs((horizonRequest.results?.first?.angle ?? 0) * 180 / .pi))
 
+        if let tap = pendingTapPoint {
+            pendingTapPoint = nil
+            let w: CGFloat = 0.34
+            let h: CGFloat = 0.45
+            let topLeft = CGRect(
+                x: min(max(tap.x - w / 2, 0), 1 - w),
+                y: min(max(tap.y - h / 2, 0), 1 - h),
+                width: w, height: h
+            )
+            let visionBox = CGRect(x: topLeft.minX, y: 1 - topLeft.maxY, width: w, height: h)
+            let observation = VNDetectedObjectObservation(boundingBox: visionBox)
+            let request = VNTrackObjectRequest(detectedObjectObservation: observation)
+            request.trackingLevel = .accurate
+            trackRequest = request
+            lockedKind = "点选主体"
+            trackFailCount = 0
+            plansGeneratedForLock = false
+            publish(subject: topLeft, kind: lockedKind, horizonDegrees: horizonDegrees)
+            return
+        }
+
         if let request = trackRequest {
             // 已锁定：只跟踪，不重新猜主体
             do {
@@ -489,7 +522,7 @@ final class CameraManager: NSObject, ObservableObject {
             kind = faces.count > 1 ? "\(faces.count) 张人脸" : "人脸"
         } else if let salient = saliencyRequest.results?.first?.salientObjects,
                   let best = salient
-                    .filter({ $0.boundingBox.width * $0.boundingBox.height < 0.9 })
+                    .filter({ $0.boundingBox.width * $0.boundingBox.height <= 0.55 && $0.boundingBox.width <= 0.85 })
                     .max(by: { $0.confidence < $1.confidence }) {
             visionBox = best.boundingBox
         }
@@ -497,7 +530,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard let box = visionBox, box.width > 0.02, box.height > 0.02 else {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isScanning else { return }
-                self.statusText = "没找到明显主体，对准主体再点一次"
+                self.statusText = "没找到明确主体，靠近一点或点选主体"
             }
             return
         }
@@ -531,7 +564,19 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func publish(subject: CGRect, kind: String, horizonDegrees: Double) {
+    /// 主体/目标框宽度上限为画面宽 45%，绕中心钳制，避免大框糊满屏。
+    static func clampedBox(_ box: CGRect) -> CGRect {
+        let maxW: CGFloat = 0.45
+        let maxH: CGFloat = 0.75
+        let w = min(max(box.width, 0.05), maxW)
+        let h = min(max(box.height, 0.05), maxH)
+        let cx = min(max(box.midX, w / 2), 1 - w / 2)
+        let cy = min(max(box.midY, h / 2), 1 - h / 2)
+        return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    private func publish(subject rawSubject: CGRect, kind: String, horizonDegrees: Double) {
+        let subject = Self.clampedBox(rawSubject)
         if !plansGeneratedForLock {
             plansGeneratedForLock = true
             let generated = Self.makePlans(subject: subject)
@@ -636,7 +681,7 @@ final class CameraManager: NSObject, ObservableObject {
               let h = (subject["h"] as? NSNumber)?.doubleValue,
               w > 0.02, h > 0.02 else { return nil }
         return CGRect(x: max(0, min(x, 0.98)), y: max(0, min(y, 0.98)),
-                      width: min(w, 1), height: min(h, 1))
+                      width: min(w, 0.45), height: min(h, 0.75))
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
