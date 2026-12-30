@@ -12,6 +12,8 @@ struct ContentView: View {
     @State private var poseIndex = 0
     @State private var showPose = false
     @State private var showSettings = false
+    @State private var showRecompose = false
+    @State private var showFilm = false
     @State private var mode = "照片"
 
     var body: some View {
@@ -33,11 +35,13 @@ struct ContentView: View {
         .onAppear { camera.start() }
         .onDisappear { camera.stop() }
         .onChange(of: camera.sceneLabel) { _, scene in
-            poseIndex = PoseTemplate.recommendedIndex(for: scene)
+            poseIndex = PoseLibrary.recommendedIndex(for: scene)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(camera: camera)
         }
+        .sheet(isPresented: $showRecompose) { RecomposeView() }
+        .sheet(isPresented: $showFilm) { FilmEditorView() }
     }
 
     private var cameraScreen: some View {
@@ -61,7 +65,7 @@ struct ContentView: View {
                                        frameAspect: camera.isDemoMode ? w / h : camera.frameAspect)
                 }
                 if showPose && camera.isScanning {
-                    PoseSilhouetteView(pose: PoseTemplate.all[poseIndex])
+                    PoseSilhouetteView(pose: PoseLibrary.poses(for: camera.sceneLabel)[min(poseIndex, 4)])
                         .frame(width: w, height: h).allowsHitTesting(false)
                 }
                 if let point = focusPoint {
@@ -96,6 +100,9 @@ struct ContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     Spacer()
+                    if showPose {
+                        poseStrip.padding(.bottom, 10)
+                    }
                     if camera.isScanning && !camera.plans.isEmpty {
                         planCards.padding(.bottom, 10)
                     }
@@ -261,6 +268,42 @@ struct ContentView: View {
         .padding(.horizontal, 12)
     }
 
+    private var poseStrip: some View {
+        let scene = camera.sceneLabel.isEmpty ? "通用场景" : camera.sceneLabel
+        let poses = PoseLibrary.poses(for: scene)
+        let recommended = PoseLibrary.recommendedIndex(for: scene)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("姿势引导 · \(scene)").font(.caption2.bold()).foregroundColor(.white)
+            HStack(spacing: 8) {
+                ForEach(Array(poses.enumerated()), id: \.offset) { index, pose in
+                    Button { poseIndex = index } label: {
+                        VStack(spacing: 3) {
+                            ZStack {
+                                PoseSilhouetteView(pose: pose)
+                                    .frame(width: 44, height: 56)
+                                if index == recommended {
+                                    Text("AI推荐").font(.system(size: 8, weight: .bold))
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(accentYellow, in: Capsule())
+                                        .offset(y: -26)
+                                }
+                            }
+                            Text(pose.name).font(.system(size: 9)).lineLimit(1)
+                        }
+                        .foregroundColor(.white)
+                        .padding(6)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10)
+                            .stroke(index == poseIndex ? accentYellow : Color.white.opacity(0.15),
+                                    lineWidth: index == poseIndex ? 1.6 : 1))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
     private var modeRow: some View {
         HStack(spacing: 22) {
             ForEach(["人像", "照片", "视频", "更多"], id: \.self) { item in
@@ -269,6 +312,8 @@ struct ContentView: View {
                     if item == "人像" {
                         showPose.toggle()
                         if showPose && !camera.isScanning { camera.toggleScanning() }
+                    } else if item == "更多" {
+                        showRecompose = true
                     }
                 } label: {
                     VStack(spacing: 4) {
@@ -319,6 +364,7 @@ struct ContentView: View {
             }
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 9))
+            .onTapGesture { showFilm = true }
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.5), lineWidth: 1))
 
             Spacer()
@@ -378,6 +424,18 @@ struct SettingsView: View {
     @ObservedObject var camera: CameraManager
     @Environment(\.dismiss) private var dismiss
     @State private var apiKey: String = ""
+    @State private var testing = false
+    @State private var testResult = ""
+
+    private func testConnection() {
+        testing = true
+        testResult = ""
+        camera.cloudAPIKey = apiKey.trimmingCharacters(in: .whitespaces)
+        camera.testCloudConnection { ok, message in
+            testing = false
+            testResult = message
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -392,6 +450,20 @@ struct SettingsView: View {
                     TextField("模型名（留空用默认）", text: $camera.cloudModel)
                         .autocorrectionDisabled()
                     Text("填了 Key 后，点 AI构图会截图发给模型定主体和构图，之后本地跟踪；不填走本地识别。Key 只保存在这台手机，不上传到我们的服务器（我们没有服务器）。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Section("连接测试") {
+                    Button(testing ? "测试中…" : "测试连接") { testConnection() }
+                        .disabled(testing || apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if !testResult.isEmpty {
+                        Text(testResult).font(.caption)
+                            .foregroundColor(testResult.hasPrefix("连接成功") ? .green : .red)
+                    }
+                }
+                Section("关于") {
+                    LabeledContent("应用", value: "框定 · AI 构图相机")
+                    LabeledContent("版本", value: "1.0")
+                    Text("扫描定主体、本地跟踪引导；姿势剪影、相册重构、胶片编辑。云端模型可选，Key 只存本机。")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Section {

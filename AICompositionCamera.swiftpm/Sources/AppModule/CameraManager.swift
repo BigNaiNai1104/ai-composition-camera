@@ -82,6 +82,9 @@ final class CameraManager: NSObject, ObservableObject {
     private var pendingCloudScan = false
     private var pendingTapPoint: CGPoint?
     private var lastTrackedBox: CGRect?
+    /// 显示框与跟踪框分离：显示框强平滑+死区，静止时纹丝不动
+    private var displayBox: CGRect?
+    private var alignedFrozen = false
     private var demoTimer: Timer?
     private var demoTime: Double = 0
 
@@ -373,14 +376,14 @@ final class CameraManager: NSObject, ObservableObject {
         isScanning.toggle()
         scanningFlag = isScanning
         if isScanning {
-            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil
+            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil; displayBox = nil; alignedFrozen = false
             plans = []; plansGeneratedForLock = false
             pendingCloudScan = !cloudAPIKey.isEmpty && !isDemoMode
             statusText = pendingCloudScan ? "正在分析构图…" : "正在找主体…"
         } else {
             composition = nil
             plans = []; plansGeneratedForLock = false
-            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil
+            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil; displayBox = nil; alignedFrozen = false
             statusText = "点「AI 构图」开始引导"
         }
     }
@@ -481,6 +484,7 @@ final class CameraManager: NSObject, ObservableObject {
             lockedKind = "点选主体"
             trackFailCount = 0
             lastTrackedBox = topLeft
+            displayBox = nil; alignedFrozen = false
             plansGeneratedForLock = false
             publish(subject: topLeft, kind: lockedKind, horizonDegrees: horizonDegrees)
             return
@@ -502,17 +506,32 @@ final class CameraManager: NSObject, ObservableObject {
             }
             trackFailCount = 0
             let box = Self.topLeftBox(fromVision: obs.boundingBox)
-            // 跟踪框做轻微平滑压抖，但不换主体。平滑用未钳制的原始框，
-            // 避免钳制后的框反过来把跟踪中心带偏。
-            let prev = lastTrackedBox ?? box
-            let a: CGFloat = 0.45
+            lastTrackedBox = box
+            // 显示框防抖：VNTrackObjectRequest 静止时也有像素级噪声，
+            // 强平滑+死区+低置信冻结+对齐冻结，目标不动框就不动。
+            guard let shown = displayBox else {
+                displayBox = box
+                publish(subject: box, kind: lockedKind, horizonDegrees: horizonDegrees)
+                return
+            }
+            let centerMove = hypot(box.midX - shown.midX, box.midY - shown.midY)
+            // 置信度低：冻结显示不跟噪声（跟踪内部仍更新）
+            if obs.confidence < 0.5 && centerMove < 0.05 { return }
+            // 对齐冻结：对齐后偏移不超过 0.03 不动框
+            if alignedFrozen && centerMove <= 0.03 { return }
+            if centerMove > 0.03 { alignedFrozen = false }
+            // 死区：微小移动/尺寸变化视为噪声，不更新显示
+            let sizeChange = max(abs(box.width - shown.width), abs(box.height - shown.height))
+            if centerMove < 0.004 && sizeChange < 0.01 { return }
+            // EMA 强平滑；大位移（真移动）加快跟随避免拖影
+            let a: CGFloat = centerMove > 0.06 ? 0.5 : 0.15
             let smoothed = CGRect(
-                x: prev.minX + (box.minX - prev.minX) * a,
-                y: prev.minY + (box.minY - prev.minY) * a,
-                width: prev.width + (box.width - prev.width) * a,
-                height: prev.height + (box.height - prev.height) * a
+                x: shown.minX + (box.minX - shown.minX) * a,
+                y: shown.minY + (box.minY - shown.minY) * a,
+                width: shown.width + (box.width - shown.width) * a,
+                height: shown.height + (box.height - shown.height) * a
             )
-            lastTrackedBox = smoothed
+            displayBox = smoothed
             publish(subject: smoothed, kind: lockedKind, horizonDegrees: horizonDegrees)
             return
         }
@@ -559,6 +578,7 @@ final class CameraManager: NSObject, ObservableObject {
         lockedKind = kind
         trackFailCount = 0
         lastTrackedBox = Self.topLeftBox(fromVision: box)
+        displayBox = nil; alignedFrozen = false
         publish(subject: Self.topLeftBox(fromVision: box), kind: kind, horizonDegrees: horizonDegrees)
     }
 
@@ -566,6 +586,8 @@ final class CameraManager: NSObject, ObservableObject {
         trackRequest = nil
         trackFailCount = 0
         lastTrackedBox = nil
+        displayBox = nil
+        alignedFrozen = false
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.composition = nil
@@ -617,6 +639,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
         let target = plans.indices.contains(selectedPlanIndex) ? plans[selectedPlanIndex].targetCenter : nil
         let result = Self.makeResult(subject: subject, kind: kind, horizonDegrees: horizonDegrees, targetOverride: target)
+        if result.aligned { alignedFrozen = true }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isScanning else { return }
             self.composition = result
@@ -638,6 +661,36 @@ final class CameraManager: NSObject, ObservableObject {
             return ("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
                     cloudModel.isEmpty ? "qwen-vl-max" : cloudModel)
         }
+    }
+
+    /// 设置页测试连接：发一条最小请求验证 Key 与模型可用
+    func testCloudConnection(completion: @escaping (Bool, String) -> Void) {
+        let (endpoint, model) = cloudEndpoint()
+        guard let url = URL(string: endpoint), !cloudAPIKey.isEmpty else {
+            completion(false, "先填 API Key"); return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(cloudAPIKey)", forHTTPHeaderField: "Authorization")
+        let body: [String: Any] = ["model": model,
+                                   "messages": [["role": "user", "content": "ping"]],
+                                   "max_tokens": 1]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            DispatchQueue.main.async {
+                if let error {
+                    completion(false, "连接失败：\(error.localizedDescription)")
+                } else if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                    completion(true, "连接成功，模型 \(model) 可用")
+                } else if let http = response as? HTTPURLResponse {
+                    completion(false, "连接失败：HTTP \(http.statusCode)，检查 Key 和模型名")
+                } else {
+                    completion(false, "连接失败：无响应")
+                }
+            }
+        }.resume()
     }
 
     /// 截图发云端视觉模型拿主体框，之后本地跟踪。失败自动回退本地检测。

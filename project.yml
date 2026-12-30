@@ -16,8 +16,8 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: AI构图相机
-        NSCameraUsageDescription: 用相机取景拍照，并在本机识别主体给出构图引导，不上传画面
+        CFBundleDisplayName: 框定
+        NSCameraUsageDescription: 用相机取景拍照，并在本机识别主体给出构图引导，云端分析为可选功能
         NSPhotoLibraryUsageDescription: 把拍好的照片保存到系统相册
         NSPhotoLibraryAddUsageDescription: 把拍好的照片保存到系统相册
         UISupportedInterfaceOrientations:
@@ -29,7 +29,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kangkang.aicompositioncamera
         MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "4"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: NO
