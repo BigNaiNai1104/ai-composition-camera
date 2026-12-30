@@ -21,11 +21,11 @@ struct PoseLibrary {
     ]
     // 5 套基础骨骼（头颈肩手髋脚），各场景换名+微调站位
     private static let bases: [[CGPoint]] = [
-        [CGPoint(x: .50, y: .22), CGPoint(x: .50, y: .32), CGPoint(x: .44, y: .34), CGPoint(x: .56, y: .34), CGPoint(x: .40, y: .55), CGPoint(x: .62, y: .48), CGPoint(x: .50, y: .58), CGPoint(x: .44, y: .88), CGPoint(x: .57, y: .88)],
-        [CGPoint(x: .52, y: .22), CGPoint(x: .50, y: .32), CGPoint(x: .47, y: .34), CGPoint(x: .54, y: .34), CGPoint(x: .38, y: .50), CGPoint(x: .64, y: .52), CGPoint(x: .50, y: .58), CGPoint(x: .36, y: .86), CGPoint(x: .63, y: .84)],
-        [CGPoint(x: .50, y: .24), CGPoint(x: .50, y: .34), CGPoint(x: .44, y: .36), CGPoint(x: .56, y: .36), CGPoint(x: .38, y: .56), CGPoint(x: .68, y: .18), CGPoint(x: .50, y: .60), CGPoint(x: .45, y: .88), CGPoint(x: .56, y: .88)],
-        [CGPoint(x: .50, y: .30), CGPoint(x: .50, y: .40), CGPoint(x: .44, y: .42), CGPoint(x: .56, y: .42), CGPoint(x: .36, y: .62), CGPoint(x: .64, y: .62), CGPoint(x: .50, y: .64), CGPoint(x: .34, y: .82), CGPoint(x: .66, y: .82)],
-        [CGPoint(x: .50, y: .22), CGPoint(x: .50, y: .32), CGPoint(x: .43, y: .35), CGPoint(x: .57, y: .35), CGPoint(x: .41, y: .52), CGPoint(x: .59, y: .52), CGPoint(x: .50, y: .58), CGPoint(x: .43, y: .88), CGPoint(x: .58, y: .88)]
+        [CGPoint(x: 0.50, y: 0.22), CGPoint(x: 0.50, y: 0.32), CGPoint(x: 0.44, y: 0.34), CGPoint(x: 0.56, y: 0.34), CGPoint(x: 0.40, y: 0.55), CGPoint(x: 0.62, y: 0.48), CGPoint(x: 0.50, y: 0.58), CGPoint(x: 0.44, y: 0.88), CGPoint(x: 0.57, y: 0.88)],
+        [CGPoint(x: 0.52, y: 0.22), CGPoint(x: 0.50, y: 0.32), CGPoint(x: 0.47, y: 0.34), CGPoint(x: 0.54, y: 0.34), CGPoint(x: 0.38, y: 0.50), CGPoint(x: 0.64, y: 0.52), CGPoint(x: 0.50, y: 0.58), CGPoint(x: 0.36, y: 0.86), CGPoint(x: 0.63, y: 0.84)],
+        [CGPoint(x: 0.50, y: 0.24), CGPoint(x: 0.50, y: 0.34), CGPoint(x: 0.44, y: 0.36), CGPoint(x: 0.56, y: 0.36), CGPoint(x: 0.38, y: 0.56), CGPoint(x: 0.68, y: 0.18), CGPoint(x: 0.50, y: 0.60), CGPoint(x: 0.45, y: 0.88), CGPoint(x: 0.56, y: 0.88)],
+        [CGPoint(x: 0.50, y: 0.30), CGPoint(x: 0.50, y: 0.40), CGPoint(x: 0.44, y: 0.42), CGPoint(x: 0.56, y: 0.42), CGPoint(x: 0.36, y: 0.62), CGPoint(x: 0.64, y: 0.62), CGPoint(x: 0.50, y: 0.64), CGPoint(x: 0.34, y: 0.82), CGPoint(x: 0.66, y: 0.82)],
+        [CGPoint(x: 0.50, y: 0.22), CGPoint(x: 0.50, y: 0.32), CGPoint(x: 0.43, y: 0.35), CGPoint(x: 0.57, y: 0.35), CGPoint(x: 0.41, y: 0.52), CGPoint(x: 0.59, y: 0.52), CGPoint(x: 0.50, y: 0.58), CGPoint(x: 0.43, y: 0.88), CGPoint(x: 0.58, y: 0.88)]
     ]
     static func poses(for scene: String) -> [PoseTemplate] {
         let list = names[scene] ?? names["通用场景"]!
