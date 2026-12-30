@@ -55,6 +55,9 @@ final class CameraManager: NSObject, ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "cloudAPIKey") }
     }
     @Published var demoSubjectBox = CGRect(x: 0.33, y: 0.25, width: 0.34, height: 0.5)
+    /// 视频帧宽高比（宽/高，竖屏 4:3 约 0.75）。叠加层靠它把帧坐标
+    /// 按 aspect-fill 裁切映射到满屏预览坐标，框才不会被拉伸。
+    @Published var frameAspect: CGFloat = 0.75
 
     let session = AVCaptureSession()
     weak var previewLayer: AVCaptureVideoPreviewLayer?
@@ -78,6 +81,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var plansGeneratedForLock = false
     private var pendingCloudScan = false
     private var pendingTapPoint: CGPoint?
+    private var lastTrackedBox: CGRect?
     private var demoTimer: Timer?
     private var demoTime: Double = 0
 
@@ -369,14 +373,14 @@ final class CameraManager: NSObject, ObservableObject {
         isScanning.toggle()
         scanningFlag = isScanning
         if isScanning {
-            trackRequest = nil; trackFailCount = 0
+            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil
             plans = []; plansGeneratedForLock = false
             pendingCloudScan = !cloudAPIKey.isEmpty && !isDemoMode
             statusText = pendingCloudScan ? "正在分析构图…" : "正在找主体…"
         } else {
             composition = nil
             plans = []; plansGeneratedForLock = false
-            trackRequest = nil; trackFailCount = 0
+            trackRequest = nil; trackFailCount = 0; lastTrackedBox = nil
             statusText = "点「AI 构图」开始引导"
         }
     }
@@ -436,6 +440,14 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func analyze(pixelBuffer: CVPixelBuffer) {
         frameCount += 1
+        let bufferW = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
+        let bufferH = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
+        if bufferW > 0, bufferH > 0 {
+            let aspect = bufferW / bufferH
+            if abs(aspect - frameAspect) > 0.01 {
+                DispatchQueue.main.async { [weak self] in self?.frameAspect = aspect }
+            }
+        }
         if pendingCloudScan {
             pendingCloudScan = false
             cloudScan(pixelBuffer: pixelBuffer)
@@ -452,8 +464,10 @@ final class CameraManager: NSObject, ObservableObject {
 
         if let tap = pendingTapPoint {
             pendingTapPoint = nil
-            let w: CGFloat = 0.34
-            let h: CGFloat = 0.45
+            // 帧归一化坐标里 h = w * frameAspect 时，屏幕上正好是正方形；
+            // 再乘 1.35 给主体留一点纵向余量，避免点选框成竖长条。
+            let w: CGFloat = 0.30
+            let h: CGFloat = min(0.50, w * frameAspect * 1.35)
             let topLeft = CGRect(
                 x: min(max(tap.x - w / 2, 0), 1 - w),
                 y: min(max(tap.y - h / 2, 0), 1 - h),
@@ -466,6 +480,7 @@ final class CameraManager: NSObject, ObservableObject {
             trackRequest = request
             lockedKind = "点选主体"
             trackFailCount = 0
+            lastTrackedBox = topLeft
             plansGeneratedForLock = false
             publish(subject: topLeft, kind: lockedKind, horizonDegrees: horizonDegrees)
             return
@@ -487,8 +502,9 @@ final class CameraManager: NSObject, ObservableObject {
             }
             trackFailCount = 0
             let box = Self.topLeftBox(fromVision: obs.boundingBox)
-            // 跟踪框做轻微平滑压抖，但不换主体
-            let prev = composition?.subjectBox ?? box
+            // 跟踪框做轻微平滑压抖，但不换主体。平滑用未钳制的原始框，
+            // 避免钳制后的框反过来把跟踪中心带偏。
+            let prev = lastTrackedBox ?? box
             let a: CGFloat = 0.45
             let smoothed = CGRect(
                 x: prev.minX + (box.minX - prev.minX) * a,
@@ -496,6 +512,7 @@ final class CameraManager: NSObject, ObservableObject {
                 width: prev.width + (box.width - prev.width) * a,
                 height: prev.height + (box.height - prev.height) * a
             )
+            lastTrackedBox = smoothed
             publish(subject: smoothed, kind: lockedKind, horizonDegrees: horizonDegrees)
             return
         }
@@ -541,12 +558,14 @@ final class CameraManager: NSObject, ObservableObject {
         trackRequest = request
         lockedKind = kind
         trackFailCount = 0
+        lastTrackedBox = Self.topLeftBox(fromVision: box)
         publish(subject: Self.topLeftBox(fromVision: box), kind: kind, horizonDegrees: horizonDegrees)
     }
 
     private func trackLost() {
         trackRequest = nil
         trackFailCount = 0
+        lastTrackedBox = nil
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.composition = nil
@@ -564,12 +583,23 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 主体/目标框宽度上限为画面宽 45%，绕中心钳制，避免大框糊满屏。
+    /// 主体/目标框上限：宽 45%、高 50%（帧归一化坐标），绕中心等比缩放。
+    /// 必须等比：宽高分别截断会把横向主体（一碗面）压成竖长条。
     static func clampedBox(_ box: CGRect) -> CGRect {
         let maxW: CGFloat = 0.45
-        let maxH: CGFloat = 0.75
-        let w = min(max(box.width, 0.05), maxW)
-        let h = min(max(box.height, 0.05), maxH)
+        let maxH: CGFloat = 0.50
+        var w = max(box.width, 0.01)
+        var h = max(box.height, 0.01)
+        let scale = min(1, maxW / w, maxH / h)
+        w *= scale
+        h *= scale
+        // 太小的框等比放大到可看清，但不超过上限
+        let minSide: CGFloat = 0.10
+        if max(w, h) < minSide {
+            let up = min(minSide / max(w, h), maxW / w, maxH / h)
+            w *= up
+            h *= up
+        }
         let cx = min(max(box.midX, w / 2), 1 - w / 2)
         let cy = min(max(box.midY, h / 2), 1 - h / 2)
         return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
@@ -664,6 +694,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.trackRequest = track
                 self.lockedKind = "云端主体"
                 self.trackFailCount = 0
+                self.lastTrackedBox = box
                 self.publish(subject: box, kind: "云端主体", horizonDegrees: 0)
             }
         }.resume()
@@ -680,8 +711,9 @@ final class CameraManager: NSObject, ObservableObject {
               let w = (subject["w"] as? NSNumber)?.doubleValue,
               let h = (subject["h"] as? NSNumber)?.doubleValue,
               w > 0.02, h > 0.02 else { return nil }
+        // 不在这里分别截断宽高（会拉伸），等比钳制统一在 clampedBox 做
         return CGRect(x: max(0, min(x, 0.98)), y: max(0, min(y, 0.98)),
-                      width: min(w, 0.45), height: min(h, 0.75))
+                      width: min(w, 1), height: min(h, 1))
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 

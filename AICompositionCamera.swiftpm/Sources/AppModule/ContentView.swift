@@ -16,16 +16,19 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
             if camera.isAuthorized {
                 cameraScreen
             } else {
                 permissionView
             }
             if camera.savedFlash {
-                Color.white.opacity(0.85).ignoresSafeArea().allowsHitTesting(false)
+                Color.white.opacity(0.85).allowsHitTesting(false)
             }
         }
+        // 根视图整屏忽略安全区，取景预览才能真正铺满；
+        // 控件靠 topBar/bottomBar 的固定内边距避开灵动岛和 Home 条。
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .onAppear { camera.start() }
         .onDisappear { camera.stop() }
@@ -54,7 +57,8 @@ struct ContentView: View {
                     GridOverlay().frame(width: w, height: h)
                 }
                 if let result = camera.composition {
-                    CompositionOverlay(result: result, size: CGSize(width: w, height: h))
+                    CompositionOverlay(result: result, size: CGSize(width: w, height: h),
+                                       frameAspect: camera.isDemoMode ? w / h : camera.frameAspect)
                 }
                 if showPose && camera.isScanning {
                     PoseSilhouetteView(pose: PoseTemplate.all[poseIndex])
@@ -97,7 +101,7 @@ struct ContentView: View {
                     }
                     modeRow
                     zoomCapsule.padding(.top, 8)
-                    bottomBar.padding(.top, 10).padding(.bottom, 18)
+                    bottomBar.padding(.top, 10).padding(.bottom, 28)
                 }
             }
             .contentShape(Rectangle())
@@ -105,7 +109,11 @@ struct ContentView: View {
                 focusPoint = location
                 camera.focus(at: location)
                 if camera.isScanning && w > 0 && h > 0 {
-                    camera.selectSubject(at: CGPoint(x: location.x / w, y: location.y / h))
+                    // 点击点是满屏预览坐标，换算回视频帧归一化坐标再选主体
+                    let framePoint = Self.framePoint(fromPreview: location,
+                                                     previewSize: CGSize(width: w, height: h),
+                                                     frameAspect: camera.frameAspect)
+                    camera.selectSubject(at: framePoint)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { focusPoint = nil }
             }
@@ -114,6 +122,25 @@ struct ContentView: View {
                 .onEnded { _ in pinchBaseZoom = camera.zoomFactor })
         }
         .ignoresSafeArea()
+    }
+
+    /// aspect-fill 下帧的显示尺寸与偏移：帧按比例放大到盖满预览，
+    /// 超出部分居中裁掉。框坐标和点击坐标都靠这组参数互换。
+    static func displayedFrame(previewSize: CGSize, frameAspect: CGFloat) -> CGRect {
+        let pw = previewSize.width
+        let ph = previewSize.height
+        guard pw > 0, ph > 0, frameAspect > 0 else { return CGRect(origin: .zero, size: previewSize) }
+        let displayedW = max(pw, ph * frameAspect)
+        let displayedH = max(ph, pw / frameAspect)
+        return CGRect(x: (pw - displayedW) / 2, y: (ph - displayedH) / 2,
+                      width: displayedW, height: displayedH)
+    }
+
+    static func framePoint(fromPreview point: CGPoint, previewSize: CGSize, frameAspect: CGFloat) -> CGPoint {
+        let frame = displayedFrame(previewSize: previewSize, frameAspect: frameAspect)
+        guard frame.width > 0, frame.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: (point.x - frame.minX) / frame.width,
+                       y: (point.y - frame.minY) / frame.height)
     }
 
     private var topBar: some View {
@@ -141,7 +168,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 48)
+        .padding(.top, 54)
     }
 
     private var guidancePill: some View {
@@ -406,6 +433,7 @@ struct CameraPreview: UIViewRepresentable {
         if uiView.previewLayer.session !== session {
             uiView.previewLayer.session = session
         }
+        uiView.previewLayer.videoGravity = .resizeAspectFill
         manager.previewLayer = uiView.previewLayer
         manager.applyPreviewOrientation()
     }
@@ -415,10 +443,15 @@ struct CameraPreview: UIViewRepresentable {
         var previewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
         }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            previewLayer.frame = bounds
+        // 注意：previewLayer 就是这个 view 自己的 layer，frame 由 UIKit
+        // 按 view 的 frame 维护，不能在 layoutSubviews 里改成 bounds，
+        // 那会把预览层挪到父视图左上角、和控件错位留黑边。
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .black
+            autoresizingMask = [.flexibleWidth, .flexibleHeight]
         }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     }
 }
 
@@ -446,13 +479,17 @@ struct GridOverlay: View {
 struct CompositionOverlay: View {
     let result: CompositionResult
     let size: CGSize
+    /// 视频帧宽高比。框是帧归一化坐标，预览是 aspect-fill 满屏裁切，
+    /// 必须先算帧在屏幕上的实际显示矩形再映射，直接乘预览宽高会拉伸。
+    var frameAspect: CGFloat = 0.75
 
     private func scaled(_ box: CGRect) -> CGRect {
-        CGRect(
-            x: box.minX * size.width,
-            y: box.minY * size.height,
-            width: box.width * size.width,
-            height: box.height * size.height
+        let frame = ContentView.displayedFrame(previewSize: size, frameAspect: frameAspect)
+        return CGRect(
+            x: frame.minX + box.minX * frame.width,
+            y: frame.minY + box.minY * frame.height,
+            width: box.width * frame.width,
+            height: box.height * frame.height
         )
     }
 
